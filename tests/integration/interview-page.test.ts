@@ -293,7 +293,7 @@ describe('the live header date', () => {
 const firstServerQuestion = {
   id: 11,
   position: 1,
-  text: 'Первый вопрос',
+  text: 'Первый вопрос <em>с примером</em>',
   answer: null,
   feedback: null,
   score: null,
@@ -306,6 +306,8 @@ const secondServerQuestion = {
   feedback: null,
   score: null,
 }
+const thirdServerQuestion = { ...secondServerQuestion, id: 13, position: 3, text: 'Третий вопрос' }
+const serverQuestions = [firstServerQuestion, secondServerQuestion, thirdServerQuestion]
 const serverSession = {
   id: 9,
   role: 'backend',
@@ -315,7 +317,7 @@ const serverSession = {
   status: 'active',
   current_position: 1,
   average_score: null,
-  questions: [firstServerQuestion, secondServerQuestion],
+  questions: serverQuestions,
 }
 
 const serverContext = {
@@ -342,9 +344,12 @@ function mockServer() {
   }
 }
 
-function mountServer(target = document.createElement('div')) {
+function mountServer(
+  target = document.createElement('div'),
+  apiBaseUrl = serverContext.apiBaseUrl,
+) {
   document.body.append(target)
-  const instance = mount(target, serverContext)
+  const instance = mount(target, { ...serverContext, apiBaseUrl })
   instances.push(instance)
   return { instance, target }
 }
@@ -358,51 +363,199 @@ function click(target: HTMLElement, label: string) {
   return jest.advanceTimersByTimeAsync(0)
 }
 
-test('recovers an accepted answer after a network failure and restores the next question on mount', async () => {
-  const accepted = {
+test('completes three GigaChat questions, reports scores, and restores the completed report', async () => {
+  const answers = ['Первый ответ', 'Второй ответ', 'Третий ответ']
+  const scores = [0, 75, 100]
+  const feedback = ['<strong>Разбор 1</strong>\n**Совет**', 'Разбор 2', 'Разбор 3']
+  const answered = serverQuestions.map((question, index) => ({
+    ...question,
+    answer: answers[index],
+    feedback: feedback[index],
+    score: scores[index],
+  }))
+  const completed = {
     ...serverSession,
-    current_position: 2,
-    questions: [
-      { ...firstServerQuestion, answer: 'Мой ответ', feedback: 'Ответ разобран', score: 0 },
-      secondServerQuestion,
-    ],
+    status: 'completed',
+    current_position: 0,
+    average_score: 58.333333,
+    questions: answered,
   }
   const { fetch, restore } = mockServer()
+  const progress = jest.fn()
+  window.addEventListener('skillsprint:progress', progress)
+  let releaseFeedback!: (value: Response) => void
+  const firstFeedback = new Promise<Response>((resolve) => {
+    releaseFeedback = resolve
+  })
   fetch
-    .mockResolvedValueOnce(response(serverSession))
-    .mockRejectedValueOnce(new TypeError('Network failure'))
-    .mockResolvedValueOnce(response(accepted))
-    .mockResolvedValueOnce(response(accepted))
+    .mockResolvedValueOnce(response(null, 404))
+    .mockResolvedValueOnce(response(serverSession, 201))
+    .mockReturnValueOnce(firstFeedback)
+    .mockResolvedValueOnce(
+      response({
+        ...serverSession,
+        current_position: 3,
+        questions: [...answered.slice(0, 2), thirdServerQuestion],
+      }),
+    )
+    .mockResolvedValueOnce(response(completed))
+    .mockResolvedValueOnce(response(completed))
   try {
     const { instance, target } = mountServer()
     await jest.advanceTimersByTimeAsync(0)
-    expect(target.textContent).toContain('Backend · Junior → Middle')
-    enter(typeAnswer(target, 'Мой ответ'))
-    await jest.advanceTimersByTimeAsync(0)
-    expect(fetch.mock.calls.map(([path]) => path)).toEqual([
-      '/api/go/interview-sessions/latest',
-      '/api/go/interview-sessions/9/answers',
-      '/api/go/interview-sessions/9',
+    await click(target, 'Начать интервью')
+    expect(target.textContent).toContain('GigaChat')
+    expect(fetch.mock.calls[1]).toEqual([
+      '/api/go/interview-sessions',
+      expect.objectContaining({
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', 'X-SkillSprint-Request': '1' },
+        body: '{}',
+      }),
     ])
-    expect(fetch.mock.calls[1]?.[1]).toMatchObject({
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json', 'X-SkillSprint-Request': '1' },
-      body: JSON.stringify({ question_id: 11, answer: 'Мой ответ' }),
-    })
-    expect(target.textContent).toContain('Ответ разобран')
-    expect(target.textContent).toContain('Оценка · 0 из 100')
-    await instance.unmount()
 
+    for (const [index, question] of serverQuestions.entries()) {
+      expect(target.textContent).toContain(question.text)
+      expect(target.querySelector('em')).toBeNull()
+      expect(target.textContent).toContain(`Вопрос ${index + 1} из 3`)
+      const field = typeAnswer(target, answers[index]!)
+      enter(field)
+      if (index === 0) {
+        await flushUi()
+        expect(field.readOnly).toBe(true)
+        expect(target.querySelector('button[aria-busy="true"]')?.textContent).toContain(
+          'Готовим разбор…',
+        )
+        expect(progress).not.toHaveBeenCalled()
+        enter(field)
+        expect(fetch).toHaveBeenCalledTimes(3)
+        releaseFeedback(
+          response({
+            ...serverSession,
+            current_position: 2,
+            questions: [answered[0], secondServerQuestion, thirdServerQuestion],
+          }),
+        )
+      }
+      await jest.advanceTimersByTimeAsync(0)
+      expect(fetch.mock.calls[index + 2]).toEqual([
+        '/api/go/interview-sessions/9/answers',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({ question_id: question.id, answer: answers[index] }),
+        }),
+      ])
+      expect(progress).toHaveBeenCalledTimes(index + 1)
+      expect(target.textContent).toContain(`Оценка · ${scores[index]} из 100`)
+      expect(target.textContent).toContain(feedback[index])
+      expect(target.querySelector('section strong')).toBeNull()
+      await click(target, index === 2 ? 'Посмотреть итог' : 'Следующий вопрос')
+    }
+
+    expect(target.textContent).toContain('Итоги тренировки')
+    expect(target.textContent).toContain('Отвечено · 3 из 3')
+    expect(target.textContent).toMatch(/Средняя оценка ·\s*58,3 из 100/)
+    const report = [...target.querySelectorAll('article')]
+    expect(report).toHaveLength(3)
+    for (const [index, item] of report.entries()) {
+      expect(item.querySelector('h3')?.textContent).toContain(serverQuestions[index]?.text)
+      expect(item.querySelector('blockquote')?.textContent).toBe(answers[index])
+      expect(item.querySelector('details p')?.textContent).toBe(feedback[index])
+      expect(item.querySelector('details strong')).toBeNull()
+      expect(item.textContent).toContain(`Оценка · ${scores[index]} из 100`)
+    }
+    await instance.unmount()
     mountServer(target)
     await jest.advanceTimersByTimeAsync(0)
-    expect(fetch.mock.calls[3]?.[0]).toBe('/api/go/interview-sessions/latest')
-    expect(target.textContent).toContain('Второй вопрос')
-    expect(input(target).value).toBe('')
+    expect(fetch.mock.calls[5]?.[0]).toBe('/api/go/interview-sessions/latest')
+    expect(target.querySelectorAll('article')).toHaveLength(3)
+    expect(target.textContent).toMatch(/Средняя оценка ·\s*58,3 из 100/)
+    expect(progress).toHaveBeenCalledTimes(3)
+  } finally {
+    window.removeEventListener('skillsprint:progress', progress)
+    restore()
+  }
+})
+
+test.each([0, null])('shows a completed GigaChat session with average score %s', async (score) => {
+  const { fetch, restore } = mockServer()
+  fetch.mockResolvedValueOnce(
+    response({
+      ...serverSession,
+      status: 'completed',
+      current_position: 0,
+      average_score: score,
+      questions: serverQuestions.map((question) => ({ ...question, answer: 'Ответ', score })),
+    }),
+  )
+  try {
+    const { target } = mountServer()
+    await jest.advanceTimersByTimeAsync(0)
+    expect(target.textContent).toContain('GigaChat')
+    if (score === null) {
+      expect(target.textContent).toContain('Средняя оценка недоступна.')
+      expect(target.textContent).toContain('Нет оценки за ответ.')
+      expect(target.textContent).not.toContain('из 100')
+    } else {
+      expect(target.textContent).toMatch(/Средняя оценка ·\s*0 из 100/)
+      expect(target.textContent).toContain('Оценка · 0 из 100')
+    }
   } finally {
     restore()
   }
 })
+
+test.each(['/api/go', 'http://localhost:8080/api/browser'])(
+  'recovers an accepted answer after a network failure and restores the next question via %s',
+  async (apiBaseUrl) => {
+    const accepted = {
+      ...serverSession,
+      current_position: 2,
+      questions: [
+        { ...firstServerQuestion, answer: 'Мой ответ', feedback: 'Ответ разобран', score: 0 },
+        secondServerQuestion,
+        thirdServerQuestion,
+      ],
+    }
+    const { fetch, restore } = mockServer()
+    fetch
+      .mockResolvedValueOnce(response(serverSession))
+      .mockRejectedValueOnce(new TypeError('Network failure'))
+      .mockResolvedValueOnce(response(accepted))
+      .mockResolvedValueOnce(response(accepted))
+    try {
+      const { instance, target } = mountServer(undefined, apiBaseUrl)
+      await jest.advanceTimersByTimeAsync(0)
+      expect(target.textContent).toContain('Backend · Junior → Middle')
+      enter(typeAnswer(target, 'Мой ответ'))
+      await jest.advanceTimersByTimeAsync(0)
+      expect(fetch.mock.calls.map(([path]) => path)).toEqual([
+        `${apiBaseUrl}/interview-sessions/latest`,
+        `${apiBaseUrl}/interview-sessions/9/answers`,
+        `${apiBaseUrl}/interview-sessions/9`,
+      ])
+      expect(fetch.mock.calls[0]?.[1]).toMatchObject({ credentials: 'include' })
+      expect(fetch.mock.calls[1]?.[1]).toMatchObject({
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', 'X-SkillSprint-Request': '1' },
+        body: JSON.stringify({ question_id: 11, answer: 'Мой ответ' }),
+      })
+      expect(target.textContent).toContain('Ответ разобран')
+      expect(target.textContent).toContain('Оценка · 0 из 100')
+      await instance.unmount()
+
+      mountServer(target, apiBaseUrl)
+      await jest.advanceTimersByTimeAsync(0)
+      expect(fetch.mock.calls[3]?.[0]).toBe(`${apiBaseUrl}/interview-sessions/latest`)
+      expect(target.textContent).toContain('Второй вопрос')
+      expect(input(target).value).toBe('')
+    } finally {
+      restore()
+    }
+  },
+)
 
 test('saves the required goal, completes server demo without a score, and starts a new session', async () => {
   const demo = { ...serverSession, mode: 'demo', questions: [firstServerQuestion] }
@@ -452,30 +605,120 @@ test('saves the required goal, completes server demo without a score, and starts
   }
 })
 
-test('retries a read after provider failure and keeps the draft if no answer was stored', async () => {
+test.each([
+  [502, 'Сервис интервью временно недоступен'],
+  [503, 'Сервис AI временно недоступен'],
+  [504, 'Сервер не успел ответить'],
+])(
+  'keeps the original draft and checks the same session again before retrying HTTP %s',
+  async (status, message) => {
+    const draft = '  Черновик\nответа  '
+    const { fetch, restore } = mockServer()
+    fetch
+      .mockResolvedValueOnce(response(null, 401))
+      .mockResolvedValueOnce(response(serverSession))
+      .mockResolvedValueOnce(response(null, status))
+      .mockResolvedValueOnce(response(null, 504))
+      .mockResolvedValueOnce(response(serverSession))
+      .mockResolvedValueOnce(response(serverSession))
+      .mockResolvedValueOnce(response(null, 400))
+    try {
+      const { target } = mountServer()
+      await jest.advanceTimersByTimeAsync(0)
+      expect(target.textContent).toContain('Вход истёк')
+      await click(target, 'Повторить загрузку')
+      enter(typeAnswer(target, draft))
+      await jest.advanceTimersByTimeAsync(0)
+      expect(target.textContent).toContain('Сервер не успел ответить')
+      await click(target, 'Проверить отправку ответа')
+      expect(input(target).value).toBe(draft)
+      expect(target.textContent).toContain(message)
+      expect(fetch).toHaveBeenCalledTimes(5)
+      enter(input(target))
+      await jest.advanceTimersByTimeAsync(0)
+      expect(input(target).value).toBe(draft)
+      expect(target.textContent).toContain('Проверь поля формы')
+      expect(
+        fetch.mock.calls.slice(2).map(([path, options]) => [path, options?.method ?? 'GET']),
+      ).toEqual([
+        ['/api/go/interview-sessions/9/answers', 'POST'],
+        ['/api/go/interview-sessions/9', 'GET'],
+        ['/api/go/interview-sessions/9', 'GET'],
+        ['/api/go/interview-sessions/9', 'GET'],
+        ['/api/go/interview-sessions/9/answers', 'POST'],
+      ])
+      expect(fetch.mock.calls[6]?.[1]?.body).toBe(
+        JSON.stringify({ question_id: 11, answer: draft.trim() }),
+      )
+    } finally {
+      restore()
+    }
+  },
+)
+
+test('shows an answer accepted after the first check without sending it a second time', async () => {
+  const accepted = {
+    ...serverSession,
+    current_position: 2,
+    questions: [
+      { ...firstServerQuestion, answer: 'Черновик', feedback: 'Ответ сохранён', score: 0 },
+      secondServerQuestion,
+      thirdServerQuestion,
+    ],
+  }
   const { fetch, restore } = mockServer()
   fetch
-    .mockResolvedValueOnce(response(null, 401))
     .mockResolvedValueOnce(response(serverSession))
-    .mockResolvedValueOnce(response(null, 503))
-    .mockResolvedValueOnce(response(null, 504))
+    .mockResolvedValueOnce(response(null, 502))
     .mockResolvedValueOnce(response(serverSession))
-    .mockResolvedValueOnce(response(null, 400))
+    .mockResolvedValueOnce(response(accepted))
   try {
     const { target } = mountServer()
     await jest.advanceTimersByTimeAsync(0)
-    expect(target.textContent).toContain('Вход истёк')
-    await click(target, 'Повторить загрузку')
-    enter(typeAnswer(target, 'Черновик'))
+    enter(typeAnswer(target, ' Черновик '))
     await jest.advanceTimersByTimeAsync(0)
-    expect(target.textContent).toContain('Сервер не успел ответить')
-    await click(target, 'Проверить отправку ответа')
-    expect(input(target).value).toBe('Черновик')
-    expect(target.textContent).toContain('Сервис AI временно недоступен')
+    expect(input(target).value).toBe(' Черновик ')
     enter(input(target))
     await jest.advanceTimersByTimeAsync(0)
-    expect(input(target).value).toBe('Черновик')
-    expect(target.textContent).toContain('Проверь поля формы')
+    expect(target.textContent).toContain('Ответ сохранён')
+    expect(target.querySelector('[role="alert"]')).toBeNull()
+    expect(fetch.mock.calls.map(([path, options]) => [path, options?.method ?? 'GET'])).toEqual([
+      ['/api/go/interview-sessions/latest', 'GET'],
+      ['/api/go/interview-sessions/9/answers', 'POST'],
+      ['/api/go/interview-sessions/9', 'GET'],
+      ['/api/go/interview-sessions/9', 'GET'],
+    ])
+  } finally {
+    restore()
+  }
+})
+
+test('shows a 502 when starting and waits for an explicit retry before creating a session', async () => {
+  const { fetch, restore } = mockServer()
+  fetch
+    .mockResolvedValueOnce(response(null, 404))
+    .mockResolvedValueOnce(response(null, 502))
+    .mockResolvedValueOnce(response(null, 404))
+    .mockResolvedValueOnce(response(serverSession, 201))
+  try {
+    const { target } = mountServer()
+    await jest.advanceTimersByTimeAsync(0)
+    await click(target, 'Начать интервью')
+    await jest.advanceTimersByTimeAsync(1000)
+    expect(target.querySelector('[role="alert"]')?.textContent).toContain(
+      'Сервис интервью временно недоступен',
+    )
+    expect(fetch.mock.calls.map(([path, options]) => [path, options?.method ?? 'GET'])).toEqual([
+      ['/api/go/interview-sessions/latest', 'GET'],
+      ['/api/go/interview-sessions', 'POST'],
+      ['/api/go/interview-sessions/latest', 'GET'],
+    ])
+    await click(target, 'Начать интервью')
+    expect(fetch.mock.calls[3]).toEqual([
+      '/api/go/interview-sessions',
+      expect.objectContaining({ method: 'POST', body: '{}' }),
+    ])
+    expect(target.textContent).toContain('Первый вопрос')
   } finally {
     restore()
   }

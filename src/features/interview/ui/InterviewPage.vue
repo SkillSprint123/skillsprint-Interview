@@ -17,17 +17,26 @@ const css = inject(cssKey)
 if (!css) throw new Error('Interview styles must be provided by mount')
 const s = createStyles(css, props.standalone)
 const today = props.standalone ? useCurrentDate().today : ''
-const context = inject(contextKey)
+const apiBaseUrl = inject(contextKey)?.apiBaseUrl.replace(/\/+$/, '')
 const remote =
-  !props.standalone && context?.apiBaseUrl === '/api/go'
-    ? useServerInterview(context.apiBaseUrl)
+  !props.standalone && apiBaseUrl && apiBaseUrl !== '/api'
+    ? useServerInterview(apiBaseUrl)
     : undefined
 const interview = remote ?? useInterview()
 const { phase, index, answer, error, results, question, feedback, submit, next, restart } =
   interview
 const questions = computed(() => unref(interview.questions))
 const session = computed(() => remote?.session.value)
+const isGigaChat = computed(() => session.value?.mode === 'gigachat')
 const score = computed(() => session.value?.questions[index.value]?.score ?? null)
+const reportItems = computed(() =>
+  questions.value.flatMap((item, position) => {
+    const result = results.value.find((entry) => entry.questionId === item.id)
+    return result
+      ? [{ item, result, position, score: session.value?.questions[position]?.score ?? null }]
+      : []
+  }),
+)
 const roleNames = { frontend: 'Frontend', backend: 'Backend', fullstack: 'Fullstack' }
 const levelNames = { junior: 'Junior', middle: 'Middle', senior: 'Senior' }
 const goal = ref({
@@ -152,7 +161,7 @@ function handlePageKeydown(event: KeyboardEvent) {
             <p v-else-if="!remote">Frontend · Junior → Middle</p>
           </div>
           <span v-if="!remote || session" :class="s.badge">{{
-            session?.mode === 'gigachat' ? 'GigaChat' : 'Демосессия'
+            isGigaChat ? 'GigaChat' : 'Демосессия'
           }}</span>
         </div>
 
@@ -224,10 +233,7 @@ function handlePageKeydown(event: KeyboardEvent) {
         </div>
         <template v-else-if="phase !== 'complete' && question">
           <div :class="s.question" aria-live="polite" aria-atomic="true">
-            <p>
-              Вопрос {{ index + 1 }} из {{ questions.length
-              }}<template v-if="question.topic"> · {{ question.topic }}</template>
-            </p>
+            <p>AI-интервьюер · {{ question.topic || (isGigaChat ? 'GigaChat' : 'демо') }}</p>
             <p>{{ question.prompt }}</p>
           </div>
 
@@ -238,7 +244,7 @@ function handlePageKeydown(event: KeyboardEvent) {
               ref="input"
               v-model="answer"
               :class="s.textarea"
-              placeholder="Расскажи своими словами и приведи пример."
+              placeholder="Объясни своими словами. Можно с примером."
               :maxlength="remote ? undefined : 5000"
               :readonly="phase !== 'answering'"
               :aria-invalid="Boolean(error)"
@@ -265,7 +271,7 @@ function handlePageKeydown(event: KeyboardEvent) {
                 :disabled="phase === 'submitting'"
                 :aria-busy="phase === 'submitting'"
               >
-                {{ phase === 'submitting' ? 'Готовим разбор…' : 'Отправить ответ' }}
+                {{ phase === 'submitting' ? 'Готовим разбор…' : 'Отправить' }}
                 <Send v-if="phase !== 'submitting'" :size="15" :class="s.icon" aria-hidden="true" />
               </button>
             </div>
@@ -279,6 +285,7 @@ function handlePageKeydown(event: KeyboardEvent) {
             <h3 :id="feedbackTitleId" ref="feedbackTitle" tabindex="-1">Разбор твоего ответа</h3>
             <template v-if="remote">
               <p v-if="score !== null">Оценка · {{ score }} из 100</p>
+              <p v-else-if="isGigaChat">Нет оценки за ответ.</p>
               <p :class="s.serverFeedback">{{ feedback.reference }}</p>
             </template>
             <template v-else>
@@ -330,7 +337,8 @@ function handlePageKeydown(event: KeyboardEvent) {
               }}
               из 100
             </p>
-            <p v-else>Демо-интервью пройдено без AI-оценки.</p>
+            <p v-else-if="session?.mode === 'demo'">Демо-интервью пройдено без AI-оценки.</p>
+            <p v-else>Средняя оценка недоступна.</p>
           </template>
           <template v-else>
             <p>Ты ответил на {{ results.length }} вопроса. Выбери темы для следующей тренировки.</p>
@@ -338,14 +346,11 @@ function handlePageKeydown(event: KeyboardEvent) {
           </template>
           <p v-if="error" :class="s.error" role="alert">{{ error }}</p>
           <article
-            v-for="(result, resultIndex) in results"
+            v-for="{ item, result, position, score: itemScore } in reportItems"
             :key="result.questionId"
             :class="s.reportItem"
           >
-            <h3>
-              {{ resultIndex + 1 }}.
-              {{ remote ? questions[resultIndex]?.prompt : questions[resultIndex]?.topic }}
-            </h3>
+            <h3>{{ position + 1 }}. {{ remote ? item.prompt : item.topic }}</h3>
             <details :class="s.reference">
               <summary>
                 {{ remote ? 'Твой ответ и разбор' : 'Сравнить твой ответ с примером' }}
@@ -353,15 +358,14 @@ function handlePageKeydown(event: KeyboardEvent) {
               <blockquote>{{ result.answer }}</blockquote>
               <p :class="remote ? s.serverFeedback : undefined">{{ result.reference }}</p>
             </details>
-            <p v-if="remote && session?.questions[resultIndex]?.score != null">
-              Оценка · {{ session.questions[resultIndex]?.score }} из 100
-            </p>
+            <p v-if="remote && itemScore !== null">Оценка · {{ itemScore }} из 100</p>
+            <p v-else-if="isGigaChat">Нет оценки за ответ.</p>
             <template v-if="!remote">
               <p v-if="result.toReview.length">
                 <strong>Проверь раскрытие этих тем:</strong> {{ result.toReview.join(', ') }}.
               </p>
               <p v-else>Найдены ключевые слова всех тем. Проверь объяснение по примеру.</p>
-              <p><strong>Попробуй на практике:</strong> {{ questions[resultIndex]?.task }}</p>
+              <p><strong>Попробуй на практике:</strong> {{ item.task }}</p>
             </template>
           </article>
           <div :class="s.actions">

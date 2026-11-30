@@ -19,6 +19,7 @@ const httpErrorMessages: Partial<Record<number, string>> = {
   [StatusCodes.UNAUTHORIZED]: 'Вход истёк. Войди снова, чтобы продолжить.',
   [StatusCodes.NOT_FOUND]: 'Сессия недоступна.',
   [StatusCodes.CONFLICT]: 'Состояние интервью изменилось. Проверь текущий вопрос.',
+  [StatusCodes.BAD_GATEWAY]: 'Сервис интервью временно недоступен. Попробуй ещё раз.',
   [StatusCodes.SERVICE_UNAVAILABLE]: 'Сервис AI временно недоступен. Попробуй ещё раз.',
   [StatusCodes.GATEWAY_TIMEOUT]: 'Сервер не успел ответить. Попробуй ещё раз.',
 }
@@ -43,7 +44,7 @@ export function createInterviewApi(baseUrl: string, onUnauthorized: () => void) 
   async function request(path: string, options: RequestInit) {
     const response = await fetch(baseUrl + path, {
       ...options,
-      credentials: 'same-origin',
+      credentials: 'include',
       headers:
         options.body == null
           ? undefined
@@ -75,10 +76,17 @@ export function createInterviewApi(baseUrl: string, onUnauthorized: () => void) 
 
   return {
     loadLatest(signal: AbortSignal) {
-      return requestSession('/interview-sessions/latest', { signal })
+      return requestSession('/interview-sessions/latest', { signal, cache: 'no-store' })
     },
-    loadSession(sessionId: number, signal: AbortSignal) {
-      return requestSession(`/interview-sessions/${sessionId}`, { signal })
+    async loadSession(sessionId: number, signal: AbortSignal) {
+      const state = await requestSession(`/interview-sessions/${sessionId}`, {
+        signal,
+        cache: 'no-store',
+      })
+      if (state.id !== sessionId) {
+        throw new InvalidInterviewResponseError('Unexpected interview session ID')
+      }
+      return state
     },
     startSession(signal: AbortSignal) {
       return requestSession('/interview-sessions', { signal, method: 'POST', body: '{}' })
