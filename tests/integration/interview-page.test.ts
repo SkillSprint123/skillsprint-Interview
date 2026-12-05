@@ -66,6 +66,22 @@ function renderStandalone() {
   return target
 }
 
+async function renderActiveDemo(target?: HTMLDivElement) {
+  const instance = render(target)
+  await click(instance.target, 'Начать интервью')
+  return instance
+}
+
+async function selectQuestionCount(target: HTMLElement, count: number) {
+  const label = [...target.querySelectorAll('label')].find((item) =>
+    item.textContent?.includes('Количество вопросов'),
+  )
+  const select = label!.querySelector('select')!
+  select.value = String(count)
+  select.dispatchEvent(new Event('change', { bubbles: true }))
+  await flushUi()
+}
+
 function input(target: HTMLElement) {
   return target.querySelector('textarea')!
 }
@@ -118,7 +134,7 @@ describe('the mounted interview', () => {
     const shell = document.createElement('p')
     shell.textContent = 'Shell content'
     host.append(shell)
-    const { instance } = render(host)
+    const { instance } = await renderActiveDemo(host)
     expect(host.querySelector('[data-interview-styles] style')?.textContent).toBeTruthy()
     expect(host.querySelector('textarea')).not.toBeNull()
     await instance.unmount()
@@ -136,7 +152,7 @@ describe('the mounted interview', () => {
   test.each(['   ', 'x'.repeat(5001)])(
     'rejects an invalid answer without advancing',
     async (answer) => {
-      const { target } = render()
+      const { target } = await renderActiveDemo()
       enter(typeAnswer(target, answer))
       await flushUi()
       expect(target.querySelector('[role="alert"]')?.textContent).toBeTruthy()
@@ -152,7 +168,7 @@ describe('the mounted interview', () => {
   test.each([{ shiftKey: true }, { isComposing: true }, { keyCode: 229 }, { repeat: true }])(
     'does not submit on Shift+Enter, IME confirmation or held Enter: %o',
     async (options) => {
-      const { target } = render()
+      const { target } = await renderActiveDemo()
       const event = enter(typeAnswer(target, 'Ещё набираю ответ'), options)
       await flushUi()
       expect(target.querySelector('button')?.disabled).toBe(false)
@@ -164,7 +180,7 @@ describe('the mounted interview', () => {
   test.each([{ ctrlKey: true }, { metaKey: true }])(
     'keeps the submit shortcut %o',
     async (options) => {
-      const { target } = render()
+      const { target } = await renderActiveDemo()
       enter(typeAnswer(target, 'Мой ответ'), options)
       await flushUi()
       expect(target.querySelector('button')?.disabled).toBe(true)
@@ -174,7 +190,7 @@ describe('the mounted interview', () => {
   )
 
   test('ignores duplicate submissions while feedback is pending', async () => {
-    const { target } = render()
+    const { target } = await renderActiveDemo()
     const field = typeAnswer(target, 'Мой ответ')
     enter(field)
     enter(field)
@@ -193,7 +209,7 @@ describe('the mounted interview', () => {
   })
 
   test('keeps Enter on native controls and ignores held Enter in feedback', async () => {
-    const { target } = render()
+    const { target } = await renderActiveDemo()
     const title = await reviewAnswer(target)
     for (const options of [
       { repeat: true },
@@ -215,7 +231,7 @@ describe('the mounted interview', () => {
   })
 
   test('completes all three questions via Enter and starts a fresh session', async () => {
-    const { target } = render()
+    const { target } = await renderActiveDemo()
     const answers = [
       'Ответ 1. Лексическое окружение, внешние переменные. Например, счётчик.',
       'Ответ 2. Синхронный код в стеке, микрозадачи Promise, таймер setTimeout.',
@@ -231,17 +247,17 @@ describe('the mounted interview', () => {
     for (const index of [1, 2, 3]) expect(target.textContent).toContain(`Ответ ${index}`)
     expect(target.textContent).toContain('Итоги тренировки')
     expect(document.activeElement).toBe(target.querySelector('h2[tabindex="-1"]'))
-    target.querySelector('button')!.click()
-    await flushUi()
+    await selectQuestionCount(target, 5)
+    await click(target, 'Пройти ещё раз')
     expect(input(target).value).toBe('')
-    expect(target.textContent).toContain('Вопрос 1 из 3')
+    expect(target.textContent).toContain('Вопрос 1 из 5')
     expect(target.querySelectorAll('article')).toHaveLength(0)
     expect(document.activeElement).toBe(input(target))
   })
 
   test('keeps two instances isolated and cancels requests on unmount', async () => {
-    const first = render()
-    const second = render()
+    const first = await renderActiveDemo()
+    const second = await renderActiveDemo()
     expect(input(first.target).id).not.toBe(input(second.target).id)
     enter(typeAnswer(first.target, 'Ответ только в первом экземпляре'))
     await flushUi()
@@ -252,7 +268,7 @@ describe('the mounted interview', () => {
     expect(first.target.childElementCount).toBe(0)
     expect(input(second.target).value).toBe('')
     await reviewAnswer(second.target)
-    const remounted = render(first.target)
+    const remounted = await renderActiveDemo(first.target)
     expect(input(remounted.target).value).toBe('')
     expect(remounted.target.textContent).toContain('Вопрос 1 из 3')
   })
@@ -262,6 +278,7 @@ describe('the live header date', () => {
   test('changes at local midnight without reloading the interview', async () => {
     jest.setSystemTime(new Date(2026, 9, 24, 23, 59, 59, 900))
     const target = renderStandalone()
+    await click(target, 'Начать интервью')
     typeAnswer(target, 'Черновик ответа')
     expect(target.textContent).toContain('Суббота, 24 октября')
     expect(target.textContent).toContain('Серия: —')
@@ -577,18 +594,27 @@ test('saves the required goal, completes server demo without a score, and starts
   try {
     const { target } = mountServer()
     await jest.advanceTimersByTimeAsync(0)
+    await selectQuestionCount(target, 1)
     await click(target, 'Начать интервью')
     expect(target.textContent).toContain('Цель подготовки')
     const date = target.querySelector<HTMLInputElement>('input[type=date]')!
+    const hint = document.getElementById(date.getAttribute('aria-describedby') ?? '')
+    expect(hint?.textContent).toContain('Выбери сегодняшнюю дату или более позднюю.')
     date.form?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
     expect(fetch).toHaveBeenCalledTimes(2)
+    date.value = '2005-03-13'
+    date.dispatchEvent(new Event('input', { bubbles: true }))
+    await click(target, 'Сохранить цель')
+    expect(target.querySelector('[role="alert"]')?.textContent).toContain(
+      'Выбери сегодняшнюю дату собеседования или более позднюю.',
+    )
     date.value = '2099-01-01'
     date.dispatchEvent(new Event('input', { bubbles: true }))
     await click(target, 'Сохранить цель')
-    expect(target.textContent).toContain('Проверь поля формы')
-    await click(target, 'Сохранить цель')
     expect(fetch.mock.calls[3]?.[0]).toBe('/api/go/goal')
+    expect(fetch.mock.calls[3]?.[1]?.body).toContain('"interview_date":"2099-01-01"')
     await click(target, 'Начать интервью')
+    expect(fetch.mock.calls[4]?.[1]?.body).toBe('{"count":1}')
     enter(input(target))
     await flushUi()
     expect(target.textContent).toContain('Напиши ответ')

@@ -103,12 +103,12 @@ export function useServerInterview(apiBaseUrl: string) {
     })
   }
 
-  function restart() {
+  function restart(count: number) {
     return perform(async (signal) => {
       const previous = session.value?.id
       phase.value = 'loading'
       try {
-        const state = await api.startSession(signal)
+        const state = await api.startSession(count, signal)
         if (!signal.aborted) showSession(state)
       } catch (cause) {
         if (signal.aborted) return
@@ -135,7 +135,9 @@ export function useServerInterview(apiBaseUrl: string) {
         updateOverview()
       } catch (cause) {
         if (signal.aborted) return
-        error.value = interviewErrorMessage(cause)
+        error.value = hasInterviewHttpStatus(cause, StatusCodes.BAD_REQUEST)
+          ? 'Выбери сегодняшнюю дату собеседования или более позднюю. Целевой уровень должен быть не ниже текущего.'
+          : interviewErrorMessage(cause)
         phase.value = 'goal'
       }
     })

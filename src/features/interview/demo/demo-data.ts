@@ -1,8 +1,8 @@
-import { questionSchema } from '../model/schemas.ts'
+import { maxQuestionCount, questionSchema } from '../model/schemas.ts'
 
 export const demoQuestions = questionSchema
   .array()
-  .length(3)
+  .length(maxQuestionCount)
   .parse([
     {
       id: 'closures',
@@ -71,5 +71,33 @@ export const demoQuestions = questionSchema
       reference:
         'Модули обмениваются данными через версионированный контракт, контекст, API или согласованные события. Каждый владеет своим состоянием. При unmount нужно удалить свой DOM и стили, отписаться от событий, остановить таймеры и отменить запросы или соединения.',
       task: 'Опиши mount/unmount одного модуля и перечисли ресурсы, которые он создаёт и освобождает.',
+    },
+    {
+      id: 'api-validation',
+      topic: 'TypeScript',
+      prompt: 'Как безопасно обработать JSON-ответ API неизвестного формата в TypeScript?',
+      criteria: [
+        { label: 'Начальный тип unknown', keywords: ['unknown', 'неизвестн'] },
+        {
+          label: 'Проверка данных во время выполнения',
+          keywords: ['валидац', 'схем', 'zod', 'type guard'],
+        },
+      ],
+      reference:
+        'Считай ответ значением типа unknown. Проверь структуру во время выполнения, например схемой Zod или функцией проверки типа. Если данные не прошли проверку, обработай ошибку. Приведение через as само по себе JSON не проверяет.',
+      task: 'Напиши проверку для ответа с полями id и name. Попробуй передать отсутствующее поле и значение неверного типа.',
+    },
+    {
+      id: 'dialog-focus',
+      topic: 'Доступность',
+      prompt: 'Как сделать модальный диалог доступным с клавиатуры? Опиши поведение фокуса.',
+      criteria: [
+        { label: 'Фокус внутри открытого диалога', keywords: ['фокус', 'focus', 'tab'] },
+        { label: 'Закрытие по Escape', keywords: ['escape', 'esc'] },
+        { label: 'Возврат фокуса к исходному элементу', keywords: ['верну', 'возвра', 'restore'] },
+      ],
+      reference:
+        'При открытии переведи фокус внутрь диалога и удерживай навигацию Tab в его пределах. Закрывай диалог по Escape и верни фокус к кнопке, которая его открыла.',
+      task: 'Открой и закрой модальный диалог только с клавиатуры. Проверь Tab, Shift+Tab и Escape.',
     },
   ])

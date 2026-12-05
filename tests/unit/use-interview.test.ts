@@ -22,6 +22,7 @@ function session() {
   const scope = effectScope()
   scopes.push(scope)
   const interview = scope.run(useInterview)!
+  interview.restart()
   return { scope, ...interview }
 }
 

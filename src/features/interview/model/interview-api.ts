@@ -1,6 +1,6 @@
 import { StatusCodes } from 'http-status-codes'
 import { ZodError } from 'zod'
-import { interviewSessionSchema } from './schemas.ts'
+import { defaultQuestionCount, interviewSessionSchema } from './schemas.ts'
 import type { GoalInput } from './types.ts'
 
 class InterviewHttpError extends Error {
@@ -88,8 +88,12 @@ export function createInterviewApi(baseUrl: string, onUnauthorized: () => void) 
       }
       return state
     },
-    startSession(signal: AbortSignal) {
-      return requestSession('/interview-sessions', { signal, method: 'POST', body: '{}' })
+    startSession(count: number, signal: AbortSignal) {
+      return requestSession('/interview-sessions', {
+        signal,
+        method: 'POST',
+        body: JSON.stringify(count === defaultQuestionCount ? {} : { count }),
+      })
     },
     async saveGoal(goal: GoalInput, signal: AbortSignal) {
       await request('/goal', { signal, method: 'PUT', body: JSON.stringify(goal) })

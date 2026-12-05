@@ -1,16 +1,18 @@
 import { computed, onScopeDispose, ref } from 'vue'
 import { demoQuestions } from '../demo/demo-data.ts'
 import { requestDemoFeedback } from '../demo/demo-service.ts'
-import { answerSchema } from './schemas.ts'
+import { answerSchema, defaultQuestionCount } from './schemas.ts'
 import type { Feedback, SessionPhase } from './types.ts'
 
 export function useInterview() {
-  const phase = ref<SessionPhase>('answering')
+  const phase = ref<SessionPhase>('ready')
   const index = ref(0)
   const answer = ref('')
   const error = ref('')
   const results = ref<Feedback[]>([])
-  const question = computed(() => demoQuestions[index.value]!)
+  const count = ref(defaultQuestionCount)
+  const questions = computed(() => demoQuestions.slice(0, count.value))
+  const question = computed(() => questions.value[index.value]!)
   const feedback = computed(() => results.value[index.value])
   let pending: AbortController | undefined
 
@@ -43,7 +45,7 @@ export function useInterview() {
 
   function next() {
     if (phase.value !== 'feedback') return
-    if (index.value === demoQuestions.length - 1) {
+    if (index.value === questions.value.length - 1) {
       phase.value = 'complete'
       return
     }
@@ -53,9 +55,10 @@ export function useInterview() {
     phase.value = 'answering'
   }
 
-  function restart() {
+  function restart(questionCount = defaultQuestionCount) {
     pending?.abort()
     pending = undefined
+    count.value = questionCount
     results.value = []
     index.value = 0
     answer.value = ''
@@ -74,6 +77,6 @@ export function useInterview() {
     submit,
     next,
     restart,
-    questions: demoQuestions,
+    questions,
   }
 }

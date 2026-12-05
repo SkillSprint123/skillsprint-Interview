@@ -112,6 +112,9 @@ async function runLifecycle(module: InterviewModule) {
       document.head.querySelectorAll('style').length === headStyles,
       'Styles must not leak to head',
     )
+    first.querySelector<HTMLButtonElement>('button[type="submit"]')!.click()
+    second.querySelector<HTMLButtonElement>('button[type="submit"]')!.click()
+    await Promise.resolve()
     const firstAnswer = first.querySelector('textarea')!
     const secondAnswer = second.querySelector('textarea')!
     check(firstAnswer.id !== secondAnswer.id, 'Instance IDs must be unique')
@@ -169,7 +172,7 @@ async function runLifecycle(module: InterviewModule) {
     const remounted = await module.mount(first, context)
     instances.push(remounted)
     check(first.querySelector('style')?.textContent, 'Remount must restore scoped styles')
-    check(first.querySelector('textarea')?.value === '', 'Remount starts a fresh session')
+    check(first.querySelector('select')?.value === '3', 'Remount offers a fresh session')
     await remounted.unmount()
     let rejected = false
     try {

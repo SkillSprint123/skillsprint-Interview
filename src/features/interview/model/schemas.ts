@@ -1,5 +1,8 @@
 import { z } from 'zod'
 
+export const defaultQuestionCount = 3
+export const maxQuestionCount = 5
+
 export const answerSchema = z
   .string()
   .trim()

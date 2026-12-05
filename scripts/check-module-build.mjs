@@ -25,6 +25,8 @@ try {
   module.mount(module.default.default, standaloneContainer, {
     push() {},
   })
+  standaloneContainer.querySelector('button[type="submit"]').click()
+  await Promise.resolve()
   assert.ok(standaloneContainer.querySelector('main textarea'))
 
   const instance = module.mount(container, {
@@ -33,6 +35,8 @@ try {
     user: null,
     navigate() {},
   })
+  container.querySelector('button[type="submit"]').click()
+  await Promise.resolve()
   assert.ok(container.querySelector('textarea'))
   assert.ok(container.querySelector('[data-interview-styles] style')?.textContent)
   await module.unmount()

@@ -4,7 +4,7 @@ import { Flame, Send, Sparkles } from '@lucide/vue'
 import { cssKey } from '../../../shared/styles/context'
 import { contextKey } from '../../../app/context'
 import { useServerInterview } from '../model/use-server-interview'
-import { goalInputSchema } from '../model/schemas'
+import { defaultQuestionCount, goalInputSchema, maxQuestionCount } from '../model/schemas'
 import { useInterview } from '../model/use-interview'
 import { useCurrentDate } from '../../../shared/composables/use-current-date'
 import { createStyles } from './styles'
@@ -25,6 +25,7 @@ const remote =
 const interview = remote ?? useInterview()
 const { phase, index, answer, error, results, question, feedback, submit, next, restart } =
   interview
+const questionCount = ref(defaultQuestionCount)
 const questions = computed(() => unref(interview.questions))
 const session = computed(() => remote?.session.value)
 const isGigaChat = computed(() => session.value?.mode === 'gigachat')
@@ -60,6 +61,7 @@ const feedbackTitle = ref<HTMLHeadingElement>()
 const reportTitle = ref<HTMLHeadingElement>()
 const id = useId()
 const pageTitleId = `${id}-page-title`
+const goalDateHintId = `${id}-goal-date-hint`
 const answerId = `${id}-answer`
 const answerHintId = `${id}-answer-hint`
 const errorId = `${id}-error`
@@ -197,10 +199,20 @@ function handlePageKeydown(event: KeyboardEvent) {
                 </option>
               </select>
             </label>
-            <label>
-              Дата собеседования
-              <input v-model="goal.interview_date" type="date" required />
-            </label>
+            <div>
+              <label>
+                Дата собеседования
+                <input
+                  v-model="goal.interview_date"
+                  type="date"
+                  :aria-describedby="goalDateHintId"
+                  required
+                />
+              </label>
+              <small :id="goalDateHintId" :class="s.goalHint">
+                Выбери сегодняшнюю дату или более позднюю.
+              </small>
+            </div>
             <label>
               Минут в день
               <input v-model.number="goal.daily_minutes" type="number" min="5" max="480" required />
@@ -211,16 +223,10 @@ function handlePageKeydown(event: KeyboardEvent) {
             Сохранить цель
           </button>
         </form>
-        <div
-          v-else-if="phase === 'ready' || phase === 'unavailable' || phase === 'syncing'"
-          :class="s.setup"
-        >
+        <div v-else-if="phase === 'unavailable' || phase === 'syncing'" :class="s.setup">
           <p v-if="error" :class="s.error" role="alert">{{ error }}</p>
-          <button v-if="phase === 'ready'" :class="s.primary" type="button" @click="restart">
-            Начать интервью
-          </button>
           <button
-            v-else-if="phase === 'syncing'"
+            v-if="phase === 'syncing'"
             :class="s.primary"
             type="button"
             @click="remote?.retrySync()"
@@ -231,7 +237,7 @@ function handlePageKeydown(event: KeyboardEvent) {
             Повторить загрузку
           </button>
         </div>
-        <template v-else-if="phase !== 'complete' && question">
+        <template v-else-if="phase !== 'ready' && phase !== 'complete' && question">
           <div :class="s.question" aria-live="polite" aria-atomic="true">
             <p>AI-интервьюер · {{ question.topic || (isGigaChat ? 'GigaChat' : 'демо') }}</p>
             <p>{{ question.prompt }}</p>
@@ -341,7 +347,7 @@ function handlePageKeydown(event: KeyboardEvent) {
             <p v-else>Средняя оценка недоступна.</p>
           </template>
           <template v-else>
-            <p>Ты ответил на {{ results.length }} вопроса. Выбери темы для следующей тренировки.</p>
+            <p>Отвечено · {{ results.length }} из {{ questions.length }}</p>
             <p :class="s.muted">Результаты доступны до перезагрузки или выхода из раздела.</p>
           </template>
           <p v-if="error" :class="s.error" role="alert">{{ error }}</p>
@@ -368,18 +374,32 @@ function handlePageKeydown(event: KeyboardEvent) {
               <p><strong>Попробуй на практике:</strong> {{ item.task }}</p>
             </template>
           </article>
-          <div :class="s.actions">
-            <span :class="s.muted">Практика важнее идеального ответа</span>
-            <button type="button" :class="s.primary" @click="restart">Пройти ещё раз</button>
-          </div>
         </section>
+        <form
+          v-if="phase === 'ready' || phase === 'complete'"
+          :class="s.setup"
+          @submit.prevent="restart(questionCount)"
+        >
+          <label :class="s.questionCount">
+            Количество вопросов
+            <select v-model="questionCount">
+              <option v-for="count in maxQuestionCount" :key="count" :value="count">
+                {{ count }}
+              </option>
+            </select>
+          </label>
+          <p v-if="phase === 'ready' && error" :class="s.error" role="alert">{{ error }}</p>
+          <button :class="s.primary" type="submit">
+            {{ phase === 'ready' ? 'Начать интервью' : 'Пройти ещё раз' }}
+          </button>
+        </form>
       </section>
 
       <div :class="s.footer">
         <p v-if="standalone">Практикуйся в своём темпе.</p>
         <p v-if="!remote" :id="demoNoteId" :class="s.demoNote">
-          Демосессия: 3 подготовленных вопроса и разбор по ключевым словам, без оценки нейросетью.
-          Ответы не отправляются на сервер.
+          В демосессии используются подготовленные вопросы и разбор по ключевым словам. Ответы не
+          отправляются на сервер.
         </p>
       </div>
     </div>

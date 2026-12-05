@@ -23,6 +23,15 @@ export function createStyles(css: CssFunction, standalone: boolean) {
     '&:disabled': { cursor: 'wait' },
     '@media (prefers-reduced-motion: no-preference)': { transition: 'background-color 150ms ease' },
   } as const
+  const formControl = {
+    color: t.ink,
+    font: 'inherit',
+    minHeight: '36px',
+    border: `1px solid ${t.border}`,
+    background: t.paper,
+    borderRadius: '8px',
+    padding: '5px 8px',
+  } as const
   return {
     page: css({
       width: '100%',
@@ -149,6 +158,7 @@ export function createStyles(css: CssFunction, standalone: boolean) {
     }),
     goalFields: css({
       display: 'grid',
+      alignItems: 'start',
       width: '100%',
       gap: '12px',
       gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 160px), 1fr))',
@@ -156,17 +166,16 @@ export function createStyles(css: CssFunction, standalone: boolean) {
       padding: 0,
       border: 0,
       '& label': { display: 'grid', gap: '5px' },
-      '& select, & input': {
-        color: t.ink,
-        font: 'inherit',
-        width: '100%',
-        minHeight: '36px',
-        border: `1px solid ${t.border}`,
-        background: t.paper,
-        borderRadius: '8px',
-        padding: '5px 8px',
-      },
+      '& select, & input': { ...formControl, width: '100%' },
     }),
+    questionCount: css({
+      display: 'flex',
+      alignItems: 'center',
+      flexWrap: 'wrap',
+      gap: '8px',
+      '& select': { ...formControl, minWidth: '64px' },
+    }),
+    goalHint: css({ display: 'block', marginTop: '5px', color: t.muted, fontSize: '12px' }),
     serverFeedback: css({ whiteSpace: 'pre-wrap', marginTop: '9px' }),
     form: css({ margin: 0 }),
     label: css({
