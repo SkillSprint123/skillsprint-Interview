@@ -380,6 +380,137 @@ function click(target: HTMLElement, label: string) {
   return jest.advanceTimersByTimeAsync(0)
 }
 
+function speechResult(transcript: string, isFinal: boolean) {
+  return Object.assign([{ transcript }], { isFinal })
+}
+
+function mockSpeech(property: 'SpeechRecognition' | 'webkitSpeechRecognition') {
+  const sessions: MockRecognition[] = []
+  class MockRecognition {
+    lang = ''
+    continuous = false
+    interimResults = false
+    onstart?: () => void
+    onend?: () => void
+    onerror?: (event: { error: string }) => void
+    onresult?: (event: { results: ReturnType<typeof speechResult>[] }) => void
+    start = jest.fn()
+    stop = jest.fn()
+    abort = jest.fn()
+
+    constructor() {
+      sessions.push(this)
+    }
+  }
+  const descriptor = Object.getOwnPropertyDescriptor(window, property)
+  Object.defineProperty(window, property, { configurable: true, value: MockRecognition })
+  return {
+    sessions,
+    restore() {
+      if (descriptor) Object.defineProperty(window, property, descriptor)
+      else Reflect.deleteProperty(window, property)
+    },
+  }
+}
+
+test('dictates into the draft and sends the edited text through the existing interview API', async () => {
+  const speech = mockSpeech('webkitSpeechRecognition')
+  const { fetch, restore } = mockServer()
+  const edited = 'Краткий ответ. Promise использует очередь микрозадач.'
+  fetch.mockResolvedValueOnce(response(serverSession)).mockResolvedValueOnce(
+    response({
+      ...serverSession,
+      current_position: 2,
+      questions: [
+        { ...firstServerQuestion, answer: edited, feedback: 'Приведи пример.', score: 75 },
+        secondServerQuestion,
+        thirdServerQuestion,
+      ],
+    }),
+  )
+
+  try {
+    const { target } = mountServer()
+    await jest.advanceTimersByTimeAsync(0)
+    typeAnswer(target, 'Краткий ответ.')
+    await click(target, 'Диктовать ответ')
+    const [session] = speech.sessions
+    expect(session).toMatchObject({ lang: 'ru-RU', continuous: true, interimResults: true })
+    expect(session.start).toHaveBeenCalledTimes(1)
+    session.onstart?.()
+    const first = speechResult('Промис использует', true)
+    session.onresult?.({ results: [first, speechResult('очередь задач', false)] })
+    await flushUi()
+
+    expect(input(target).value).toBe('Краткий ответ. Промис использует')
+    expect(target.textContent).toContain('очередь задач')
+    expect(input(target).readOnly).toBe(true)
+    expect(target.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true)
+    target
+      .querySelector('form')
+      ?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    expect(fetch).toHaveBeenCalledTimes(1)
+
+    target.querySelector<HTMLButtonElement>('button[data-recording="true"]')?.focus()
+    await click(target, 'Остановить диктовку')
+    expect(session.stop).toHaveBeenCalledTimes(1)
+    expect(target.textContent).toContain('Завершаем распознавание')
+    session.onresult?.({ results: [first, speechResult('очередь микрозадач.', true)] })
+    session.onend?.()
+    await flushUi()
+    expect(input(target).value).toBe('Краткий ответ. Промис использует очередь микрозадач.')
+    expect(input(target).readOnly).toBe(false)
+    expect(document.activeElement).toBe(input(target))
+
+    typeAnswer(target, edited)
+    await click(target, 'Отправить')
+    expect(fetch.mock.calls[1]).toEqual([
+      '/api/go/interview-sessions/9/answers',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ question_id: firstServerQuestion.id, answer: edited }),
+      }),
+    ])
+    expect(target.textContent).toContain('Приведи пример.')
+  } finally {
+    speech.restore()
+    restore()
+  }
+})
+
+test('keeps the draft on permission denial and aborts dictation when leaving the question', async () => {
+  const speech = mockSpeech('SpeechRecognition')
+  try {
+    const { target, instance } = await renderActiveDemo()
+    typeAnswer(target, 'Начатый ответ')
+    await click(target, 'Диктовать ответ')
+    const [denied] = speech.sessions
+    denied.onerror?.({ error: 'not-allowed' })
+    await flushUi()
+    expect(input(target).value).toBe('Начатый ответ')
+    expect(input(target).readOnly).toBe(false)
+    expect(target.querySelector('[role="alert"]')?.textContent).toContain(
+      'Разреши доступ к микрофону',
+    )
+
+    await click(target, 'Диктовать ответ')
+    const cancelled = speech.sessions[1]
+    await click(target, 'Отменить диктовку')
+    expect(cancelled.abort).toHaveBeenCalledTimes(1)
+    cancelled.onresult?.({ results: [speechResult('Запоздалый результат', true)] })
+    await flushUi()
+    expect(input(target).value).toBe('Начатый ответ')
+
+    await click(target, 'Диктовать ответ')
+    const listening = speech.sessions[2]
+    listening.onstart?.()
+    await instance.unmount()
+    expect(listening.abort).toHaveBeenCalledTimes(1)
+  } finally {
+    speech.restore()
+  }
+})
+
 test('completes three GigaChat questions, reports scores, and restores the completed report', async () => {
   const answers = ['Первый ответ', 'Второй ответ', 'Третий ответ']
   const scores = [0, 75, 100]
@@ -491,6 +622,85 @@ test('completes three GigaChat questions, reports scores, and restores the compl
     expect(progress).toHaveBeenCalledTimes(3)
   } finally {
     window.removeEventListener('skillsprint:progress', progress)
+    restore()
+  }
+})
+
+test('shows a structured review and saves its topic from the interview or report', async () => {
+  const { fetch, restore } = mockServer()
+  const question = {
+    ...firstServerQuestion,
+    answer: 'Мой ответ',
+    feedback: 'Уточни, в какой момент создаётся лексическое окружение.',
+    score: 70,
+    review: {
+      verdict: 'partial',
+      topic: 'Замыкания в JavaScript',
+      explanation: 'Замыкание сохраняет доступ к переменным окружающей области.',
+      code: 'const read = () => value < 2',
+      sources: [
+        {
+          title: 'Замыкания',
+          publisher: 'MDN',
+          url: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Guide/Closures',
+        },
+      ],
+    },
+  }
+  const completed = {
+    ...serverSession,
+    status: 'completed',
+    current_position: 0,
+    average_score: 70,
+    questions: [question],
+  }
+  fetch
+    .mockResolvedValueOnce(response({ ...serverSession, questions: [firstServerQuestion] }))
+    .mockResolvedValueOnce(response(completed))
+    .mockResolvedValueOnce(response(null, 500))
+    .mockResolvedValueOnce(response({ plan_task_id: 21 }))
+    .mockResolvedValueOnce(
+      response({
+        ...completed,
+        questions: [{ ...question, plan_task_id: 21 }],
+      }),
+    )
+  try {
+    const { instance, target } = mountServer()
+    await jest.advanceTimersByTimeAsync(0)
+    const input = target.querySelector('textarea')!
+    input.value = 'Мой ответ'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await click(target, 'Отправить')
+
+    expect(target.querySelector('[data-verdict]')?.textContent?.trim()).toBe('Частично верно')
+    expect(target.textContent).toContain(question.feedback)
+    const details = target.querySelector('details')!
+    expect(details.querySelector('summary')?.textContent?.trim()).toBe('Разобрать подробнее')
+    expect(details.querySelector('code')?.textContent).toBe(question.review.code)
+    expect(target.querySelector('a')?.href).toBe(question.review.sources[0].url)
+    await click(target, 'Добавить в план')
+    expect(target.querySelector('[role="alert"]')?.textContent).toContain('Не удалось сохранить')
+    await click(target, 'Посмотреть итог')
+    await click(target, 'Добавить в план')
+    expect(fetch.mock.calls.slice(2, 4)).toEqual(
+      Array.from({ length: 2 }, () => [
+        '/api/go/interview-sessions/9/plan-topics/11',
+        expect.objectContaining({ method: 'PUT', headers: { 'X-SkillSprint-Request': '1' } }),
+      ]),
+    )
+    expect(target.querySelector('article [role="status"]')?.textContent).toContain(
+      'Добавлено в план',
+    )
+
+    await instance.unmount()
+    mountServer(target)
+    await jest.advanceTimersByTimeAsync(0)
+    expect(target.querySelector('article [role="status"]')?.textContent).toContain(
+      'Добавлено в план',
+    )
+    expect(target.textContent).not.toContain('Добавить в план')
+  } finally {
     restore()
   }
 })

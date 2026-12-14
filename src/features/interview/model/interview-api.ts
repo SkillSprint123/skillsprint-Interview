@@ -1,6 +1,6 @@
 import { StatusCodes } from 'http-status-codes'
 import { ZodError } from 'zod'
-import { defaultQuestionCount, interviewSessionSchema } from './schemas.ts'
+import { defaultQuestionCount, interviewSessionSchema, savedTopicSchema } from './schemas.ts'
 import type { GoalInput } from './types.ts'
 
 class InterviewHttpError extends Error {
@@ -46,12 +46,12 @@ export function createInterviewApi(baseUrl: string, onUnauthorized: () => void) 
       ...options,
       credentials: 'include',
       headers:
-        options.body == null
-          ? undefined
-          : {
-              'Content-Type': 'application/json',
+        options.method && options.method !== 'GET'
+          ? {
               'X-SkillSprint-Request': '1',
-            },
+              ...(options.body == null ? {} : { 'Content-Type': 'application/json' }),
+            }
+          : undefined,
     })
 
     if (!response.ok) {
@@ -104,6 +104,14 @@ export function createInterviewApi(baseUrl: string, onUnauthorized: () => void) 
         method: 'POST',
         body: JSON.stringify({ question_id: questionId, answer }),
       })
+    },
+    async saveTopic(sessionId: number, questionId: number, signal: AbortSignal) {
+      const response = await request(`/interview-sessions/${sessionId}/plan-topics/${questionId}`, {
+        method: 'PUT',
+        signal,
+      })
+      const saved = savedTopicSchema.parse(await response.json())
+      return saved.plan_task_id
     },
   }
 }

@@ -159,7 +159,10 @@ async function runLifecycle(module: InterviewModule) {
       new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
     )
     await Promise.resolve()
-    check(first.querySelector('button')?.disabled, 'Submitted request must enter pending state')
+    check(
+      first.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled,
+      'Submitted request must enter pending state',
+    )
     check(secondAnswer.value === '', 'State must remain isolated')
     await a.unmount()
     await a.unmount()

@@ -57,6 +57,22 @@ const level = z.enum(['junior', 'middle', 'senior'])
 const id = z.number().int().positive().safe()
 const score = z.number().min(0).max(100).nullable()
 
+export const answerReviewSchema = z.object({
+  verdict: z.enum(['correct', 'partial', 'incorrect', 'ungraded']),
+  topic: z.string().min(1),
+  explanation: z.string().min(1),
+  code: z.string(),
+  sources: z.array(
+    z.object({
+      title: z.string().min(1),
+      publisher: z.string().min(1),
+      url: z.string().url().startsWith('https://'),
+    }),
+  ),
+})
+
+export const savedTopicSchema = z.object({ plan_task_id: id })
+
 export const goalInputSchema = z.object({
   role,
   current_level: level,
@@ -86,6 +102,8 @@ export const interviewSessionSchema = goalInputSchema
           answer: z.string().nullable(),
           feedback: z.string().nullable(),
           score,
+          review: answerReviewSchema.optional(),
+          plan_task_id: id.optional(),
         }),
       )
       .min(1),

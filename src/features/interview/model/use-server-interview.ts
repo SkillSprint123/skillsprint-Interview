@@ -1,5 +1,5 @@
 import { StatusCodes } from 'http-status-codes'
-import { computed, onMounted, onScopeDispose, ref } from 'vue'
+import { computed, onMounted, onScopeDispose, reactive, ref } from 'vue'
 import {
   createInterviewApi,
   hasInterviewHttpStatus,
@@ -15,6 +15,10 @@ export function useServerInterview(apiBaseUrl: string) {
   const answer = ref('')
   const error = ref('')
   const session = ref<InterviewSession>()
+  const topicSaves = reactive(
+    new Map<number, { saving?: boolean; taskId?: number; error?: string }>(),
+  )
+  const topicRequests = new Map<number, AbortController>()
   const questions = computed(
     () =>
       session.value?.questions.map((item) => ({
@@ -49,7 +53,10 @@ export function useServerInterview(apiBaseUrl: string) {
     | { sessionId: number; questionId: number; draft: string; message: string }
     | undefined
 
-  onScopeDispose(() => pending?.abort())
+  onScopeDispose(() => {
+    pending?.abort()
+    topicRequests.forEach((controller) => controller.abort())
+  })
 
   function updateOverview() {
     window.dispatchEvent(new Event('skillsprint:progress'))
@@ -241,6 +248,37 @@ export function useServerInterview(apiBaseUrl: string) {
     showSession(session.value)
   }
 
+  async function saveTopic(questionId: number) {
+    const current = session.value
+    const item = current?.questions.find((entry) => entry.id === questionId)
+    if (
+      !current ||
+      !item?.review ||
+      item.plan_task_id ||
+      topicRequests.has(questionId) ||
+      topicSaves.get(questionId)?.taskId
+    )
+      return
+
+    const controller = new AbortController()
+    topicRequests.set(questionId, controller)
+    topicSaves.set(questionId, { saving: true })
+    try {
+      const taskId = await api.saveTopic(current.id, questionId, controller.signal)
+      if (controller.signal.aborted) return
+      topicSaves.set(questionId, { taskId })
+      updateOverview()
+    } catch (cause) {
+      if (controller.signal.aborted) return
+      const message = hasInterviewHttpStatus(cause, StatusCodes.UNAUTHORIZED)
+        ? interviewErrorMessage(cause)
+        : 'Не удалось сохранить тему. Попробуй ещё раз.'
+      topicSaves.set(questionId, { error: message })
+    } finally {
+      topicRequests.delete(questionId)
+    }
+  }
+
   onMounted(() => void restore())
   return {
     phase,
@@ -258,5 +296,7 @@ export function useServerInterview(apiBaseUrl: string) {
     restore,
     saveGoal,
     retrySync,
+    topicSaves,
+    saveTopic,
   }
 }

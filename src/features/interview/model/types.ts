@@ -1,5 +1,6 @@
 import type { z } from 'zod'
 import type {
+  answerReviewSchema,
   answerSchema,
   feedbackSchema,
   goalInputSchema,
@@ -7,6 +8,8 @@ import type {
   questionSchema,
   sessionPhaseSchema,
 } from './schemas.ts'
+
+export type AnswerReview = z.infer<typeof answerReviewSchema>
 
 export type Answer = z.infer<typeof answerSchema>
 export type Question = z.infer<typeof questionSchema>

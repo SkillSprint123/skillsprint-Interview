@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, ref, unref, useId, watch } from 'vue'
-import { Flame, Send, Sparkles } from '@lucide/vue'
+import { Flame, Mic, Send, Sparkles, Square } from '@lucide/vue'
 import { cssKey } from '../../../shared/styles/context'
 import { contextKey } from '../../../app/context'
 import { useServerInterview } from '../model/use-server-interview'
 import { defaultQuestionCount, goalInputSchema, maxQuestionCount } from '../model/schemas'
 import { useInterview } from '../model/use-interview'
+import { useAnswerDictation } from '../model/use-answer-dictation'
 import { useCurrentDate } from '../../../shared/composables/use-current-date'
+import AnswerReview from './AnswerReview.vue'
 import { createStyles } from './styles'
 import type { StandaloneProp } from './types'
 
@@ -25,16 +27,42 @@ const remote =
 const interview = remote ?? useInterview()
 const { phase, index, answer, error, results, question, feedback, submit, next, restart } =
   interview
+const {
+  supported: dictationSupported,
+  state: dictationState,
+  preview: dictationPreview,
+  hasTranscript,
+  error: dictationError,
+  start: startDictation,
+  stop: stopDictation,
+  cancel: cancelDictation,
+  reset: resetDictation,
+} = useAnswerDictation(answer)
+const dictationActive = computed(() => dictationState.value !== 'idle')
+const activeDictationStatus = {
+  starting: 'Подключаем микрофон…',
+  listening: 'Слушаем…',
+  stopping: 'Завершаем распознавание…',
+}
+const dictationStatus = computed(() => {
+  const state = dictationState.value
+  if (state !== 'idle') return activeDictationStatus[state]
+  return hasTranscript.value && !dictationError.value ? 'Проверь текст перед отправкой.' : ''
+})
 const questionCount = ref(defaultQuestionCount)
 const questions = computed(() => unref(interview.questions))
 const session = computed(() => remote?.session.value)
 const isGigaChat = computed(() => session.value?.mode === 'gigachat')
-const score = computed(() => session.value?.questions[index.value]?.score ?? null)
+const serverQuestion = computed(() => session.value?.questions[index.value])
+const topicSave = computed(() => {
+  const questionId = serverQuestion.value?.id
+  return questionId === undefined ? undefined : remote?.topicSaves.get(questionId)
+})
 const reportItems = computed(() =>
   questions.value.flatMap((item, position) => {
     const result = results.value.find((entry) => entry.questionId === item.id)
     return result
-      ? [{ item, result, position, score: session.value?.questions[position]?.score ?? null }]
+      ? [{ item, result, position, serverItem: session.value?.questions[position] }]
       : []
   }),
 )
@@ -57,6 +85,7 @@ function saveGoal() {
   void remote?.saveGoal(parsed.data)
 }
 const input = ref<HTMLTextAreaElement>()
+const dictationButton = ref<HTMLButtonElement>()
 const feedbackTitle = ref<HTMLHeadingElement>()
 const reportTitle = ref<HTMLHeadingElement>()
 const id = useId()
@@ -64,6 +93,7 @@ const pageTitleId = `${id}-page-title`
 const goalDateHintId = `${id}-goal-date-hint`
 const answerId = `${id}-answer`
 const answerHintId = `${id}-answer-hint`
+const dictationStatusId = `${id}-dictation-status`
 const errorId = `${id}-error`
 const demoNoteId = `${id}-demo-note`
 const feedbackTitleId = `${id}-feedback-title`
@@ -76,7 +106,35 @@ watch(phase, async (value) => {
   if (value === 'answering') input.value?.focus()
 })
 
+watch([phase, () => question.value?.id], resetDictation, { flush: 'sync' })
+watch(dictationActive, async (active) => {
+  if (active || !hasTranscript.value || document.activeElement !== dictationButton.value) return
+  await nextTick()
+  if (phase.value !== 'answering' || dictationActive.value) return
+  const field = input.value
+  field?.focus()
+  field?.setSelectionRange(field.value.length, field.value.length)
+})
+
+function handleDictation() {
+  if (phase.value !== 'answering') return
+  switch (dictationState.value) {
+    case 'idle':
+      error.value = ''
+      startDictation()
+      break
+    case 'listening':
+      stopDictation()
+      break
+    case 'starting':
+    case 'stopping':
+      cancelDictation()
+      break
+  }
+}
+
 async function handleSubmit() {
+  if (dictationActive.value) return
   await submit()
   if (error.value) input.value?.focus()
 }
@@ -243,8 +301,33 @@ function handlePageKeydown(event: KeyboardEvent) {
             <p>{{ question.prompt }}</p>
           </div>
 
-          <form :class="s.form" @submit.prevent="handleSubmit">
-            <label :for="answerId" :class="s.label">Твой ответ</label>
+          <form
+            v-if="phase !== 'feedback' || !serverQuestion?.review"
+            :class="s.form"
+            @submit.prevent="handleSubmit"
+          >
+            <div :class="s.answerHeader">
+              <label :for="answerId" :class="s.label">Твой ответ</label>
+              <button
+                v-if="phase === 'answering' && dictationSupported"
+                ref="dictationButton"
+                type="button"
+                :class="s.dictationButton"
+                :data-recording="dictationState === 'listening'"
+                :aria-describedby="dictationStatusId"
+                @click="handleDictation"
+              >
+                <Square v-if="dictationActive" :size="14" aria-hidden="true" />
+                <Mic v-else :size="16" aria-hidden="true" />
+                {{
+                  dictationState === 'listening'
+                    ? 'Остановить диктовку'
+                    : dictationActive
+                      ? 'Отменить диктовку'
+                      : 'Диктовать ответ'
+                }}
+              </button>
+            </div>
             <textarea
               :id="answerId"
               ref="input"
@@ -252,17 +335,32 @@ function handlePageKeydown(event: KeyboardEvent) {
               :class="s.textarea"
               placeholder="Объясни своими словами. Можно с примером."
               :maxlength="remote ? undefined : 5000"
-              :readonly="phase !== 'answering'"
+              :readonly="phase !== 'answering' || dictationActive"
               :aria-invalid="Boolean(error)"
               :aria-describedby="`${answerHintId} ${error ? errorId : remote ? '' : demoNoteId}`"
               @keydown.enter="handleAnswerKeydown"
               @input="error = ''"
             />
+            <template v-if="phase === 'answering'">
+              <p
+                v-if="dictationSupported"
+                :id="dictationStatusId"
+                :class="s.dictationStatus"
+                role="status"
+              >
+                {{ dictationStatus }}
+              </p>
+              <p v-else :class="s.dictationStatus">Диктовка недоступна в этом браузере.</p>
+              <p v-if="dictationPreview" :class="s.dictationPreview">{{ dictationPreview }}</p>
+              <p v-if="dictationError" :class="s.error" role="alert">{{ dictationError }}</p>
+            </template>
             <p :id="answerHintId" :class="s.answerHint">
               {{
                 phase === 'feedback'
                   ? 'Enter — продолжить'
-                  : 'Enter — отправить · Shift+Enter — новая строка'
+                  : dictationActive
+                    ? 'Ответ можно отредактировать и отправить после диктовки.'
+                    : 'Enter — отправить · Shift+Enter — новая строка'
               }}
             </p>
             <div v-if="error" :id="errorId" :class="s.error" role="alert">{{ error }}</div>
@@ -274,7 +372,7 @@ function handlePageKeydown(event: KeyboardEvent) {
               <button
                 type="submit"
                 :class="s.primary"
-                :disabled="phase === 'submitting'"
+                :disabled="phase === 'submitting' || dictationActive"
                 :aria-busy="phase === 'submitting'"
               >
                 {{ phase === 'submitting' ? 'Готовим разбор…' : 'Отправить' }}
@@ -289,8 +387,23 @@ function handlePageKeydown(event: KeyboardEvent) {
             :aria-labelledby="feedbackTitleId"
           >
             <h3 :id="feedbackTitleId" ref="feedbackTitle" tabindex="-1">Разбор твоего ответа</h3>
-            <template v-if="remote">
-              <p v-if="score !== null">Оценка · {{ score }} из 100</p>
+            <template v-if="serverQuestion?.review">
+              <AnswerReview
+                :review="serverQuestion.review"
+                :feedback="feedback.reference"
+                :score="serverQuestion.score"
+                :saved="Boolean(serverQuestion.plan_task_id || topicSave?.taskId)"
+                :saving="topicSave?.saving"
+                :save-error="topicSave?.error"
+                @save="remote?.saveTopic(serverQuestion.id)"
+              />
+              <details :class="[s.reference, s.submittedAnswer]">
+                <summary>Твой ответ</summary>
+                <p :class="s.serverFeedback">{{ feedback.answer }}</p>
+              </details>
+            </template>
+            <template v-else-if="remote">
+              <p v-if="serverQuestion?.score != null">Оценка · {{ serverQuestion.score }} из 100</p>
               <p v-else-if="isGigaChat">Нет оценки за ответ.</p>
               <p :class="s.serverFeedback">{{ feedback.reference }}</p>
             </template>
@@ -352,20 +465,42 @@ function handlePageKeydown(event: KeyboardEvent) {
           </template>
           <p v-if="error" :class="s.error" role="alert">{{ error }}</p>
           <article
-            v-for="{ item, result, position, score: itemScore } in reportItems"
+            v-for="{ item, result, position, serverItem } in reportItems"
             :key="result.questionId"
             :class="s.reportItem"
           >
             <h3>{{ position + 1 }}. {{ remote ? item.prompt : item.topic }}</h3>
-            <details :class="s.reference">
+            <AnswerReview
+              v-if="serverItem?.review"
+              :review="serverItem.review"
+              :feedback="result.reference"
+              :score="serverItem.score"
+              :saved="
+                Boolean(serverItem.plan_task_id || remote?.topicSaves.get(serverItem.id)?.taskId)
+              "
+              :saving="remote?.topicSaves.get(serverItem.id)?.saving"
+              :save-error="remote?.topicSaves.get(serverItem.id)?.error"
+              @save="remote?.saveTopic(serverItem.id)"
+            />
+            <details :class="[s.reference, serverItem?.review && s.submittedAnswer]">
               <summary>
-                {{ remote ? 'Твой ответ и разбор' : 'Сравнить твой ответ с примером' }}
+                {{
+                  serverItem?.review
+                    ? 'Твой ответ'
+                    : remote
+                      ? 'Твой ответ и разбор'
+                      : 'Сравнить твой ответ с примером'
+                }}
               </summary>
               <blockquote>{{ result.answer }}</blockquote>
-              <p :class="remote ? s.serverFeedback : undefined">{{ result.reference }}</p>
+              <p v-if="!serverItem?.review" :class="remote ? s.serverFeedback : undefined">
+                {{ result.reference }}
+              </p>
             </details>
-            <p v-if="remote && itemScore !== null">Оценка · {{ itemScore }} из 100</p>
-            <p v-else-if="isGigaChat">Нет оценки за ответ.</p>
+            <p v-if="!serverItem?.review && serverItem?.score != null">
+              Оценка · {{ serverItem.score }} из 100
+            </p>
+            <p v-else-if="!serverItem?.review && isGigaChat">Нет оценки за ответ.</p>
             <template v-if="!remote">
               <p v-if="result.toReview.length">
                 <strong>Проверь раскрытие этих тем:</strong> {{ result.toReview.join(', ') }}.
